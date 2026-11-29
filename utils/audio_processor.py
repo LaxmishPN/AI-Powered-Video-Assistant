@@ -1,14 +1,62 @@
 
-import yt_dlp
-from pydub import AudioSegment
 import os
+import sys
+import shutil
+import subprocess
+import yt_dlp
+
+from pydub import AudioSegment
+
 
 # ==========================================
 # CONFIGURATION
 # ==========================================
 
 DOWNLOAD_DIR = "downloades"
+
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+
+
+# ==========================================
+# RUNTIME DIAGNOSTICS
+# ==========================================
+
+def check_runtime():
+    """Check Python, yt-dlp, FFmpeg and Deno availability."""
+
+    print("\n========== RUNTIME DIAGNOSTICS ==========")
+
+    print("Python:", sys.executable)
+    print("yt-dlp version:", yt_dlp.version.__version__)
+
+    # Check Deno
+    deno_path = shutil.which("deno")
+    print("Deno location:", deno_path)
+
+    if deno_path:
+        try:
+            result = subprocess.run(
+                [deno_path, "--version"],
+                capture_output=True,
+                text=True,
+                check=True
+            )
+            print("Deno version:", result.stdout.strip())
+
+        except subprocess.SubprocessError as e:
+            print("Deno execution error:", e)
+
+    else:
+        print("WARNING: Deno is not installed or not in PATH.")
+
+    # Check FFmpeg
+    print("FFmpeg location:", shutil.which("ffmpeg"))
+
+    print("========================================\n")
+
+
+# Run diagnostics when this module is imported
+check_runtime()
 
 
 # ==========================================
@@ -17,8 +65,8 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 def download_youtube_audio(url: str) -> str:
     """
-    Download audio from a YouTube video and convert it to WAV.
-    Uses Node.js as the JavaScript runtime for yt-dlp.
+    Download audio from YouTube and convert it to WAV.
+    Uses Deno as the JavaScript runtime for yt-dlp.
     """
 
     output_path = os.path.join(
@@ -28,6 +76,7 @@ def download_youtube_audio(url: str) -> str:
 
     ydl_opts = {
         "format": "bestaudio/best",
+
         "outtmpl": output_path,
 
         "postprocessors": [
@@ -40,28 +89,44 @@ def download_youtube_audio(url: str) -> str:
 
         "quiet": True,
 
-        # JavaScript runtime support
+        # JavaScript runtime
         "js_runtimes": {
-            "node": {}
+            "deno": {}
         },
 
-        # Enable yt-dlp EJS challenge solver
-        "remote_components": ["ejs:npm"],
+        # EJS challenge solver
+        "remote_components": [
+            "ejs:npm"
+        ],
+
+        # Network retry settings
+        "retries": 3,
+        "fragment_retries": 3,
+        "socket_timeout": 30,
     }
 
     try:
+        print("Starting YouTube audio download...")
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
 
-            info = ydl.extract_info(url, download=True)
+            info = ydl.extract_info(
+                url,
+                download=True
+            )
 
-            # Get the downloaded filename and change extension to WAV
             downloaded_file = ydl.prepare_filename(info)
-            wav_path = os.path.splitext(downloaded_file)[0] + ".wav"
+
+            wav_path = (
+                os.path.splitext(downloaded_file)[0] + ".wav"
+            )
 
             if not os.path.exists(wav_path):
                 raise FileNotFoundError(
                     f"Converted WAV file not found: {wav_path}"
                 )
+
+            print("Download completed:", wav_path)
 
             return wav_path
 
@@ -72,13 +137,15 @@ def download_youtube_audio(url: str) -> str:
 
 
 # ==========================================
-# LOCAL FILE TO WAV CONVERSION
+# LOCAL AUDIO / VIDEO TO WAV CONVERSION
 # ==========================================
 
 def convert_to_wav(input_path: str) -> str:
     """
-    Convert any supported audio/video file to WAV format.
-    Converts audio to mono and 16 kHz.
+    Convert an audio or video file to WAV.
+    Output:
+    - Mono audio
+    - 16 kHz sample rate
     """
 
     if not os.path.exists(input_path):
@@ -90,17 +157,28 @@ def convert_to_wav(input_path: str) -> str:
         os.path.splitext(input_path)[0] + "_converted.wav"
     )
 
-    audio = AudioSegment.from_file(input_path)
+    try:
+        audio = AudioSegment.from_file(input_path)
 
-    audio = (
-        audio
-        .set_channels(1)
-        .set_frame_rate(16000)
-    )
+        audio = (
+            audio
+            .set_channels(1)
+            .set_frame_rate(16000)
+        )
 
-    audio.export(output_path, format="wav")
+        audio.export(
+            output_path,
+            format="wav"
+        )
 
-    return output_path
+        print("Conversion completed:", output_path)
+
+        return output_path
+
+    except Exception as e:
+        raise RuntimeError(
+            f"Audio conversion failed: {str(e)}"
+        ) from e
 
 
 # ==========================================
@@ -113,7 +191,7 @@ def chunk_audio(
 ) -> list:
     """
     Split WAV audio into smaller chunks.
-    Default chunk duration: 10 minutes.
+    Default duration: 10 minutes per chunk.
     """
 
     if not os.path.exists(wav_path):
@@ -123,7 +201,7 @@ def chunk_audio(
 
     if chunk_minutes <= 0:
         raise ValueError(
-            "chunk_minutes must be greater than zero."
+            "Chunk duration must be greater than zero."
         )
 
     audio = AudioSegment.from_wav(wav_path)
@@ -147,6 +225,8 @@ def chunk_audio(
 
         chunks.append(chunk_path)
 
+    print(f"Created {len(chunks)} audio chunks.")
+
     return chunks
 
 
@@ -156,28 +236,36 @@ def chunk_audio(
 
 def process_input(source: str) -> list:
     """
-    Process either a YouTube URL or a local audio/video file.
+    Process either:
+    1. YouTube video URL
+    2. Local audio/video file
+
     Returns a list of audio chunk paths.
     """
 
     if not source or not source.strip():
-        raise ValueError("Please provide a valid input.")
+        raise ValueError(
+            "Please provide a valid video URL or file path."
+        )
 
     source = source.strip()
 
+    # YouTube URL
     if source.startswith(("http://", "https://")):
 
-        print("Detected YouTube URL. Downloading audio...")
+        print("Detected YouTube URL.")
 
         wav_path = download_youtube_audio(source)
 
+    # Local file
     else:
 
-        print("Detected local file. Converting to WAV...")
+        print("Detected local audio/video file.")
 
         wav_path = convert_to_wav(source)
 
-    print("Chunking audio...")
+    # Audio chunking
+    print("Starting audio chunking...")
 
     chunks = chunk_audio(wav_path)
 
@@ -186,3 +274,25 @@ def process_input(source: str) -> list:
     )
 
     return chunks
+
+
+# ==========================================
+# OPTIONAL LOCAL TEST
+# ==========================================
+
+if __name__ == "__main__":
+
+    source = input(
+        "Enter YouTube URL or local file path: "
+    ).strip()
+
+    try:
+        result = process_input(source)
+
+        print("\nProcessing completed successfully.")
+
+        for chunk in result:
+            print(chunk)
+
+    except Exception as e:
+        print("\nERROR:", e)
